@@ -40,10 +40,22 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         try {
             Claims claims = jwtService.extractAllClaims(token);
 
-            String subject = claims.getSubject();
-            String username = claims.get("username", String.class);
+            // sub is the userId (subject)
+            String userId = claims.getSubject();
 
-            if (subject != null && SecurityContextHolder.getContext().getAuthentication() == null) {
+            // New spec: access/refresh are distinguished by claims["type"] (legacy: claims["tokenType"]).
+            // Refresh tokens must not authenticate regular API calls.
+            String tokenType = jwtService.extractTokenType(claims);
+            if ("refresh".equalsIgnoreCase(tokenType)) {
+                filterChain.doFilter(request, response);
+                return;
+            }
+
+            // Principal: prefer email, fallback to userId if email is null/blank.
+            String email = claims.get(JwtService.CLAIM_EMAIL, String.class);
+            String principal = (email != null && !email.isBlank()) ? email : userId;
+
+            if (userId != null && SecurityContextHolder.getContext().getAuthentication() == null) {
                 Set<SimpleGrantedAuthority> grantedAuthorities = new HashSet<>();
 
                 Object rolesClaim = claims.get("roles");
@@ -71,7 +83,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
                 UsernamePasswordAuthenticationToken authentication =
                         new UsernamePasswordAuthenticationToken(
-                                username != null ? username : subject,
+                                principal,
                                 null,
                                 grantedAuthorities
                         );
