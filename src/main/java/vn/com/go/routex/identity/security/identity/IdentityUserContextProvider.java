@@ -1,7 +1,5 @@
 package vn.com.go.routex.identity.security.identity;
 
-import io.jsonwebtoken.Jwt;
-import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;

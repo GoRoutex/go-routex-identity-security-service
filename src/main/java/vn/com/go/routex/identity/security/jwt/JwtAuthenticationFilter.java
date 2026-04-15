@@ -10,13 +10,16 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
+import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 @RequiredArgsConstructor
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
@@ -30,7 +33,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         String authHeader = request.getHeader("Authorization");
 
-        if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+        if(!StringUtils.hasText(authHeader) || !authHeader.startsWith("Bearer ")) {
             filterChain.doFilter(request, response);
             return;
         }
@@ -39,62 +42,72 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         try {
             Claims claims = jwtService.extractAllClaims(token);
-
-            // sub is the userId (subject)
             String userId = claims.getSubject();
+            String email = claims.get("email", String.class);
+            String tokenType = claims.get("type", String.class);
+            String merchantId = claims.get("merchantId", String.class);
 
-            // New spec: access/refresh are distinguished by claims["type"] (legacy: claims["tokenType"]).
-            // Refresh tokens must not authenticate regular API calls.
-            String tokenType = jwtService.extractTokenType(claims);
-            if ("refresh".equalsIgnoreCase(tokenType)) {
+            if("refresh".equals(tokenType)) {
                 filterChain.doFilter(request, response);
                 return;
             }
 
-            // Principal: prefer email, fallback to userId if email is null/blank.
-            String email = claims.get(JwtService.CLAIM_EMAIL, String.class);
-            String principal = (email != null && !email.isBlank()) ? email : userId;
-
-            if (userId != null && SecurityContextHolder.getContext().getAuthentication() == null) {
+            if(userId != null && SecurityContextHolder.getContext().getAuthentication() == null) {
                 Set<SimpleGrantedAuthority> grantedAuthorities = new HashSet<>();
 
                 Object rolesClaim = claims.get("roles");
-                if (rolesClaim instanceof Collection<?> roles) {
-                    roles.stream()
+                Set<String> roles = Collections.emptySet();
+
+                if(rolesClaim instanceof Collection<?> roleClaims) {
+                    roles = roleClaims.stream()
                             .filter(Objects::nonNull)
                             .map(Object::toString)
                             .map(String::trim)
                             .filter(role -> !role.isBlank())
                             .map(role -> role.startsWith("ROLE_") ? role : "ROLE_" + role)
+                            .collect(Collectors.toSet());
+
+                    roles.stream()
+                            .filter(Objects::nonNull)
                             .map(SimpleGrantedAuthority::new)
                             .forEach(grantedAuthorities::add);
                 }
 
                 Object authoritiesClaim = claims.get("authorities");
-                if (authoritiesClaim instanceof Collection<?> authorities) {
-                    authorities.stream()
+                Set<String> authorities = Collections.emptySet();
+                if(authoritiesClaim instanceof Collection<?> authorityClaims) {
+                    authorities = authorityClaims.stream()
                             .filter(Objects::nonNull)
                             .map(Object::toString)
                             .map(String::trim)
-                            .filter(auth -> !auth.isBlank())
+                            .filter(authority -> !authority.isBlank())
+                            .collect(Collectors.toSet());
+
+                    authorities.stream()
+                            .filter(Objects::nonNull)
                             .map(SimpleGrantedAuthority::new)
                             .forEach(grantedAuthorities::add);
                 }
 
-                UsernamePasswordAuthenticationToken authentication =
+                JwtAuthenticatedUser principal = new JwtAuthenticatedUser(
+                        userId,
+                        email,
+                        merchantId,
+                        roles,
+                        authorities
+                );
+
+                UsernamePasswordAuthenticationToken authenticationToken =
                         new UsernamePasswordAuthenticationToken(
                                 principal,
                                 null,
                                 grantedAuthorities
                         );
 
-                authentication.setDetails(
-                        new WebAuthenticationDetailsSource().buildDetails(request)
-                );
-
-                SecurityContextHolder.getContext().setAuthentication(authentication);
+                authenticationToken.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+                SecurityContextHolder.getContext().setAuthentication(authenticationToken);
             }
-        } catch (Exception ignored) {
+        } catch(Exception ignore) {
         }
 
         filterChain.doFilter(request, response);
